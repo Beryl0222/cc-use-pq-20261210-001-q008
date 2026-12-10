@@ -1,12 +1,14 @@
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { count,key } from "./corpus/fields.js";
+import { policy } from "./corpus/records.js";
 import { load,publish,readJSON } from "./stream/files.js";
 import { issue,original,verify } from "./review/archive.js";
 import { collaboration } from "./review/collaboration.js";
 import { revisionRegister } from "./review/revisions.js";
 import { balances,cutEdges } from "./review/balance.js";
 import { compareIssues } from "./review/compare.js";
+import { checklist, pairHandover } from "./review/handover.js";
 import { explain,fieldFilter,inspect,preview,trace } from "./review/report.js";
 
 const schema = {
@@ -28,7 +30,7 @@ const schema = {
   depth:{type:"string",default:"4"},
 } as const;
 type Opts=Partial<Record<keyof typeof schema,string>>;
-const commands=["preview","explain","route","field","issue","verify","original","compare","partners","balance","edges","revisions"];
+const commands=["preview","explain","route","field","issue","verify","original","compare","partners","balance","edges","revisions","handover"];
 
 function required(args: Opts,key: keyof Opts) {
   const value=args[key];
@@ -70,6 +72,12 @@ export async function run(args: string[]) {
   }
 
   const rules=await readJSON(required(values,"policy"));
+  if (operation==="handover") {
+    const cutoff=decimal(required(values,"cutoff"),"knowledge cutoff");
+    const view=pairHandover(policy(rules),files,cutoff);
+    write(values.issuer ? checklist(view,values.issuer) : view);
+    return 0;
+  }
   const view=inspect(rules,files,{
     first:decimal(required(values,"first"),"first year"),
     last:decimal(required(values,"last"),"last year"),

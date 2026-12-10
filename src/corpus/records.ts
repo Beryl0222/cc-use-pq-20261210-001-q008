@@ -63,9 +63,25 @@ export interface Retire {
   note: string;
 }
 
-export type Entry = Work | Citation | Retire;
+/**
+ * A sealed handover declaration. The retiring station and the successor each
+ * submit one for the same object; the pair only takes effect when it matches.
+ * mode is only meaningful for a work: "cite" hands over the work together with
+ * the citations it emits, while "work" hands over the work alone.
+ */
+export interface Transfer {
+  kind: "transfer";
+  target: "work" | "cite";
+  id: string;
+  version: number;
+  mode: "work" | "cite";
+  effective: number;
+}
+
+export type Entry = Work | Citation | Retire | Transfer;
 export type Current<T extends Entry> = T & { location: Reading["location"]; minute:number };
 export type Type = "work" | "cite";
+export type TransferMode = Transfer["mode"];
 
 function affiliations(rows: unknown) {
   const entries = array(rows,"affiliations",1,30,item=>key(item,"affiliation"));
@@ -93,10 +109,19 @@ export function decode(raw: unknown): Entry {
     if (row.target!=="work" && row.target!=="cite") throw new Error("retirement requires a recognised target");
     return { kind:row.kind,id,version,target:row.target,note:label(row.note,"retirement note") };
   }
+  if (row.kind==="transfer") {
+    allowed(row,["kind","target","id","version","mode","effective"],"handover");
+    if (row.target!=="work" && row.target!=="cite") throw new Error("handover requires a recognised target");
+    if (row.mode!=="work" && row.mode!=="cite") throw new Error("handover requires a recognised scope mode");
+    if (row.target==="cite" && row.mode!=="cite") throw new Error("a citation handover cannot use work-only scope");
+    return { kind:row.kind,id,version,target:row.target,mode:row.mode,
+      effective:count(row.effective,"effective minute",0,999999999) };
+  }
   throw new Error("unrecognized entry kind");
 }
 
 export function identity(e: Entry) {
+  if (e.kind==="transfer") return "transfer/"+e.target+"/"+e.id;
   return (e.kind==="retire" ? e.target : e.kind)+"/"+e.id;
 }
 

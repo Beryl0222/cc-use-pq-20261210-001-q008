@@ -1,8 +1,7 @@
 import type { FileResult, Fold, Location } from "../stream/folds.js";
 import type { Range } from "../stream/sequence.js";
 import { compare, unique } from "./fields.js";
-import { decode, identity, validate, type Citation, type Current, type Entry, type Policy, type Work } from "./records.js";
-
+import { decode, identity, validate, type Citation, type Current, type Entry, type Policy, type Transfer, type Work } from "./records.js";
 export type Intake = "chosen" | "mirror" | "competition" | "incomplete" | "unregistered";
 export interface Source {
   source: string;
@@ -14,7 +13,7 @@ export interface Source {
   faults: Fold["faults"];
 }
 export type DecisionStatus = "applied" | "revised" | "retired" | "invalid" | "duplicate" |
-  "conflict" | "different_owner" | "older" | "gap" | "missing";
+  "conflict" | "different_owner" | "older" | "gap" | "missing" | "ahead";
 export interface Decision {
   reference: string | null;
   version: number | null;
@@ -30,6 +29,20 @@ export interface Corpus {
   outcomes: Decision[];
   sources: Source[];
   loose: {source:string;faults:FileResult["faults"]}[];
+  /** Accepted handover declarations seen through the cutoff, if any. */
+  transfers?: Current<Transfer>[];
+}
+
+/**
+ * Authority over an object at a given minute, derived from matched handover
+ * pairs. owner returns the institution that may revise the object at that
+ * minute (null when no handover has taken effect and the normal rules apply).
+ * future returns the successor of a matched handover whose effective minute
+ * still lies ahead, so premature drafts can be refused as "ahead".
+ */
+export interface Authority {
+  owner(kind: "work" | "cite", id: string, minute: number, from?: string): string | null;
+  future(kind: "work" | "cite", id: string, minute: number, from?: string): string | null;
 }
 
 function collect(files: FileResult[], policy: Policy, until: number) {
@@ -72,7 +85,7 @@ function collect(files: FileResult[], policy: Policy, until: number) {
 }
 
 function readAccepted(p: Policy, folds: Fold[]) {
-  const current: Current<Entry>[] = [];
+  const records: Current<Entry>[] = [];
   const invalid: Decision[] = [];
   const institutions = new Map(p.institutions.map(row=>[row.id,row]));
   for (const fold of folds) {
@@ -90,13 +103,13 @@ function readAccepted(p: Policy, folds: Fold[]) {
       if (reason) {
         invalid.push({reference:identity(value),version:value.version,location,minute,state:"invalid",detail:reason});
       } else {
-        current.push({...value,minute,location});
+        records.push({...value,minute,location});
       }
     }
   }
-  current.sort((a,b)=>a.minute-b.minute || a.version-b.version ||
+  records.sort((a,b)=>a.minute-b.minute || a.version-b.version ||
     compare(identity(a),identity(b)) || compare(a.location.file,b.location.file) || a.location.start-b.location.start);
-  return { current,invalid };
+  return { records,invalid };
 }
 
 interface Slot {
@@ -121,7 +134,12 @@ function contest(row: Current<Entry>) {
 
 class Book {
   private readonly active = new Map<string,Slot>();
-  constructor(private readonly races: ReadonlyMap<string,Set<string>>) {}
+  constructor(private readonly races: ReadonlyMap<string,Set<string>>,
+    private readonly authority: Authority | null) {}
+
+  private kindOf(row: Current<Entry>): "work" | "cite" {
+    return row.kind==="retire" ? row.target : row.kind as "work" | "cite";
+  }
 
   apply(row: Current<Entry>): Decision {
     const reference = identity(row);
@@ -129,7 +147,25 @@ class Book {
     const predecessor = old?.last;
     const base = { reference,version:row.version,location:row.location,minute:row.minute,
       ...(predecessor ? {prior:predecessor.location}: {}) };
-    if (predecessor && predecessor.location.issuer!==row.location.issuer) return {...base,state:"different_owner"};
+    if (predecessor && predecessor.location.issuer!==row.location.issuer && !this.authority) {
+      return {...base,state:"different_owner"};
+    }
+    if (this.authority) {
+      const kind = this.kindOf(row);
+      const from = row.kind==="cite" ? row.from : undefined;
+      const expected = this.authority.owner(kind,row.id,row.minute,from);
+      const waiting = this.authority.future(kind,row.id,row.minute,from);
+      // The lawful owner at this minute: an in-force handover winner, else the
+      // institution that currently holds the object.
+      const lawful = expected ?? predecessor?.location.issuer ?? null;
+      if (lawful && row.location.issuer!==lawful) {
+        // A successor with a matched but not-yet-effective handover is premature;
+        // any other institution is simply the wrong owner.
+        const premature = waiting===row.location.issuer;
+        return {...base,state:premature ? "ahead":"different_owner",
+          ...(premature ? {detail:"handover is not yet in force"}:undefined)};
+      }
+    }
     if (this.races.get(contest(row))!.size>1) return {...base,state:"conflict"};
     if (predecessor && row.version<=predecessor.version) {
       return {...base,state:row.version===predecessor.version && row.location.hash===predecessor.location.hash ?
@@ -156,10 +192,17 @@ class Book {
   }
 }
 
-export function replay(policy: Policy, files: FileResult[], until: number): Corpus {
+function isTransfer(row: Current<Entry>): row is Current<Transfer> {
+  return row.kind==="transfer";
+}
+
+export function replay(policy: Policy, files: FileResult[], until: number, authority: Authority | null = null): Corpus {
   const {active,dispositions,loose} = collect(files,policy,until);
-  const {current,invalid} = readAccepted(policy,active);
-  const book = new Book(candidates(current));
-  const outcomes = [...invalid,...current.map(row=>book.apply(row))];
-  return { ...book.export(),outcomes,sources:dispositions,loose };
+  const {records,invalid} = readAccepted(policy,active);
+  const business = records.filter(row=>!isTransfer(row));
+  const transfers = records.filter(isTransfer);
+  const book = new Book(candidates(business),authority);
+  const outcomes = [...invalid,...business.map(row=>book.apply(row))];
+  return { ...book.export(),outcomes,sources:dispositions,loose,
+    ...(transfers.length ? {transfers}:{}) };
 }

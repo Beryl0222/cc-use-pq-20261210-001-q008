@@ -1,8 +1,8 @@
 import { allowed, compare, count, key, object } from "../corpus/fields.js";
 import { graph, routes } from "../corpus/graph.js";
 import { policy, type Policy } from "../corpus/records.js";
-import { replay } from "../corpus/replay.js";
 import type { FileResult, Location } from "../stream/folds.js";
+import { inspectHandover, type HandoverView } from "./handover.js";
 import { shares, summarise } from "./ledger.js";
 
 export interface Query {
@@ -21,9 +21,11 @@ export function query(raw: unknown): Query {
 export function inspect(rules: unknown, files: FileResult[], value: unknown) {
   const settings = policy(rules);
   const requested = query(value);
-  const corpus = replay(settings,files,requested.cutoff);
+  const handover = inspectHandover(settings,files,requested.cutoff);
+  const corpus = handover.corpus;
   const network = graph(corpus,requested);
-  return { settings,requested,corpus,network,summary:summarise(settings,network) };
+  return { settings,requested,corpus,network,summary:summarise(settings,network),
+    handover:handover.view as HandoverView };
 }
 
 export type Inspection = ReturnType<typeof inspect>;
