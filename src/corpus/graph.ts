@@ -55,7 +55,8 @@ export function graph(corpus: Corpus, window: Period): Graph {
       excluded.push(absent(cite,"outside_period"));
       continue;
     }
-    if (source.location.issuer!==cite.location.issuer) {
+    const owner = corpus.ownership.ownerOf(cite.from,cite.minute) ?? source.location.issuer;
+    if (owner!==cite.location.issuer) {
       excluded.push(absent(cite,"wrong_issuer"));
       continue;
     }

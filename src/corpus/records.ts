@@ -63,8 +63,22 @@ export interface Retire {
   note: string;
 }
 
+export type Scope = "works" | "works_citations";
+
+export interface Handover {
+  kind: "handover";
+  id: string;
+  from: string;
+  to: string;
+  scope: Scope;
+  works: {id:string;version:number}[];
+  effective: number;
+  version: number;
+  withdrawn: boolean;
+}
+
 export type Entry = Work | Citation | Retire;
-export type Current<T extends Entry> = T & { location: Reading["location"]; minute:number };
+export type Current<T> = T & { location: Reading["location"]; minute:number };
 export type Type = "work" | "cite";
 
 function affiliations(rows: unknown) {
@@ -72,7 +86,7 @@ function affiliations(rows: unknown) {
   return [...new Set(entries)].sort(compare);
 }
 
-export function decode(raw: unknown): Entry {
+export function decode(raw: unknown): Entry | Handover {
   const row = object(raw,"entry");
   const id = key(row.id,"entry id");
   const version = count(row.version,"entry version",1,99999);
@@ -93,10 +107,27 @@ export function decode(raw: unknown): Entry {
     if (row.target!=="work" && row.target!=="cite") throw new Error("retirement requires a recognised target");
     return { kind:row.kind,id,version,target:row.target,note:label(row.note,"retirement note") };
   }
+  if (row.kind==="handover") {
+    allowed(row,["kind","id","from","to","scope","works","effective","version","withdrawn"],"handover");
+    const from = key(row.from,"handover source");
+    const to = key(row.to,"handover successor");
+    if (row.scope!=="works" && row.scope!=="works_citations") throw new Error("handover scope is not recognized");
+    const works = array(row.works,"handover works",1,200,item=>{
+      const cell = object(item,"handover work");
+      allowed(cell,["id","version"],"handover work");
+      return { id:key(cell.id,"handover work"),version:count(cell.version,"handover work version",1,99999) };
+    });
+    unique(works.map(item=>item.id),"handover work");
+    if (row.withdrawn!==undefined && typeof row.withdrawn!=="boolean") {
+      throw new Error("handover withdrawal must be a boolean");
+    }
+    return { kind:row.kind,id,from,to,scope:row.scope,works:works.sort((a,b)=>compare(a.id,b.id)),
+      effective:count(row.effective,"handover effective minute"),version,withdrawn:row.withdrawn===true };
+  }
   throw new Error("unrecognized entry kind");
 }
 
-export function identity(e: Entry) {
+export function identity(e: Entry | Handover) {
   return (e.kind==="retire" ? e.target : e.kind)+"/"+e.id;
 }
 
@@ -105,5 +136,14 @@ export function validate(e: Entry, owner: Institution, p: Policy) {
     if (!owner.fields.includes(e.field)) return "issuer has no authority for field";
     if (e.affiliations.some(id=>!p.institutions.some(row=>row.id===id))) return "unregistered affiliation";
   }
+  return null;
+}
+
+export function validateHandover(e: Handover, issuer: string, p: Policy) {
+  if (!p.institutions.some(row=>row.id===e.from) || !p.institutions.some(row=>row.id===e.to)) {
+    return "handover party is not registered";
+  }
+  if (e.from===e.to) return "handover requires two distinct institutions";
+  if (issuer!==e.from && issuer!==e.to) return "handover issuer must be a party";
   return null;
 }

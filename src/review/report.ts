@@ -75,6 +75,13 @@ export function preview(data: Inspection) {
     sources:data.corpus.sources,
     loose:data.corpus.loose,
     exclusions:data.network.excluded,
+    handovers:data.corpus.handovers.map(row=>({
+      id:row.id,
+      state:row.state,
+      terms:row.terms,
+      confirmationMinute:row.confirmationMinute,
+      offers:row.offers.map(offer=>({issuer:offer.issuer,minute:offer.minute,terms:offer.terms})),
+    })),
   };
 }
 

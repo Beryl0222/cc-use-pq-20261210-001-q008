@@ -1,7 +1,8 @@
 import type { FileResult, Fold, Location } from "../stream/folds.js";
 import type { Range } from "../stream/sequence.js";
 import { compare, unique } from "./fields.js";
-import { decode, identity, validate, type Citation, type Current, type Entry, type Policy, type Work } from "./records.js";
+import { decode, identity, validate, validateHandover, type Citation, type Current, type Entry, type Handover, type Policy, type Work } from "./records.js";
+import { Ownership, processHandovers, type HandoverState } from "./handover.js";
 
 export type Intake = "chosen" | "mirror" | "competition" | "incomplete" | "unregistered";
 export interface Source {
@@ -14,7 +15,7 @@ export interface Source {
   faults: Fold["faults"];
 }
 export type DecisionStatus = "applied" | "revised" | "retired" | "invalid" | "duplicate" |
-  "conflict" | "different_owner" | "older" | "gap" | "missing";
+  "conflict" | "different_owner" | "older" | "gap" | "missing" | "transferred" | "premature";
 export interface Decision {
   reference: string | null;
   version: number | null;
@@ -30,6 +31,8 @@ export interface Corpus {
   outcomes: Decision[];
   sources: Source[];
   loose: {source:string;faults:FileResult["faults"]}[];
+  handovers: HandoverState[];
+  ownership: Ownership;
 }
 
 function collect(files: FileResult[], policy: Policy, until: number) {
@@ -73,17 +76,27 @@ function collect(files: FileResult[], policy: Policy, until: number) {
 
 function readAccepted(p: Policy, folds: Fold[]) {
   const current: Current<Entry>[] = [];
+  const handovers: Current<Handover>[] = [];
   const invalid: Decision[] = [];
   const institutions = new Map(p.institutions.map(row=>[row.id,row]));
   for (const fold of folds) {
     const minute = fold.header!.minute;
     for (const {row,location} of fold.entries) {
-      let value: Entry;
+      let value: Entry | Handover;
       try {
         value = decode(row);
       } catch (reason) {
         if (!(reason instanceof Error)) throw reason;
         invalid.push({reference:null,version:null,location,minute,state:"invalid",detail:reason.message});
+        continue;
+      }
+      if (value.kind==="handover") {
+        const reason = validateHandover(value,location.issuer,p);
+        if (reason) {
+          invalid.push({reference:identity(value),version:value.version,location,minute,state:"invalid",detail:reason});
+        } else {
+          handovers.push({...value,minute,location});
+        }
         continue;
       }
       const reason = validate(value,institutions.get(location.issuer)!,p);
@@ -96,7 +109,7 @@ function readAccepted(p: Policy, folds: Fold[]) {
   }
   current.sort((a,b)=>a.minute-b.minute || a.version-b.version ||
     compare(identity(a),identity(b)) || compare(a.location.file,b.location.file) || a.location.start-b.location.start);
-  return { current,invalid };
+  return { current, invalid, handovers };
 }
 
 interface Slot {
@@ -121,7 +134,8 @@ function contest(row: Current<Entry>) {
 
 class Book {
   private readonly active = new Map<string,Slot>();
-  constructor(private readonly races: ReadonlyMap<string,Set<string>>) {}
+  constructor(private readonly races: ReadonlyMap<string,Set<string>>,
+    private readonly ownership: Ownership) {}
 
   apply(row: Current<Entry>): Decision {
     const reference = identity(row);
@@ -129,7 +143,8 @@ class Book {
     const predecessor = old?.last;
     const base = { reference,version:row.version,location:row.location,minute:row.minute,
       ...(predecessor ? {prior:predecessor.location}: {}) };
-    if (predecessor && predecessor.location.issuer!==row.location.issuer) return {...base,state:"different_owner"};
+    const denied = this.ownership.authorize(row);
+    if (denied) return {...base,state:denied};
     if (this.races.get(contest(row))!.size>1) return {...base,state:"conflict"};
     if (predecessor && row.version<=predecessor.version) {
       return {...base,state:row.version===predecessor.version && row.location.hash===predecessor.location.hash ?
@@ -142,6 +157,7 @@ class Book {
     }
     const active = row.kind==="retire" ? null:row;
     this.active.set(reference,{last:row,active});
+    this.ownership.noteAccepted(row);
     return {...base,state:active ? (predecessor ? "revised":"applied"):"retired"};
   }
 
@@ -158,8 +174,10 @@ class Book {
 
 export function replay(policy: Policy, files: FileResult[], until: number): Corpus {
   const {active,dispositions,loose} = collect(files,policy,until);
-  const {current,invalid} = readAccepted(policy,active);
-  const book = new Book(candidates(current));
-  const outcomes = [...invalid,...current.map(row=>book.apply(row))];
-  return { ...book.export(),outcomes,sources:dispositions,loose };
+  const {current,invalid,handovers: records} = readAccepted(policy,active);
+  const {states,decisions,confirmed} = processHandovers(records,until);
+  const ownership = new Ownership(confirmed);
+  const book = new Book(candidates(current),ownership);
+  const outcomes = [...invalid,...decisions,...current.map(row=>book.apply(row))];
+  return { ...book.export(),outcomes,sources:dispositions,loose,handovers:states,ownership };
 }

@@ -31,6 +31,11 @@ export function retire(id: string,target: string,version=2,note="已撤回") {
   return {kind:"retire",id,target,version,note};
 }
 
+export function handover(id: string,from: string,to: string,works: {id:string;version:number}[],
+  fields: Record<string,unknown> = {}) {
+  return {kind:"handover",id,from,to,scope:"works",works,effective:20,version:1,...fields};
+}
+
 export function fold(issuer: string,issue: string,minute: number,rows: unknown[]) {
   return pack({issuer,issue,minute},rows);
 }
